@@ -91,7 +91,9 @@ npm 预检先[等待真实 tarball 可下载](<scripts/wait-for-npm-version.mjs>
 
 ## 运行时兼容性
 
-本地构建与两条发布路径均保留上游运行时代码，唯一例外是 [patches/](<patches/>) 里的一组补丁：renderer 的 `SlotOutlet` 导出、桌面插件页隐藏 `dsh-tauri-*`、Electron + Linux 下优先走 sharp 的 WebAssembly 副本、`@vscode/ripgrep` 的归档感知二进制解析。这些原本由桌面端在启动时改写，烘进产物后才能让只读的 asar 核心正常运行。其余行为遵循打包所用的上游版本。Codex 错误因此可能包含原始 HTML 边缘响应正文，请将错误日志视为可能包含敏感信息。
+本地构建与两条发布路径均保留上游运行时代码，唯一例外是 [patches/](<patches/>) 里的一组补丁：renderer 的 `SlotOutlet` 导出、桌面插件页隐藏 `dsh-tauri-*`、Electron + Linux 下优先走 sharp 的 WebAssembly 副本、`@vscode/ripgrep` 的归档感知二进制解析，以及会话权限连续性修复。补丁烘进部署产物后，只读的 asar 核心无需在启动时改写。其余行为遵循打包所用的上游版本。Codex 错误因此可能包含原始 HTML 边缘响应正文，请将错误日志视为可能包含敏感信息。
+
+会话补丁在客户端收到移除通知后，为仍被引用的 Session 保留原投影 store，使后续权限更新能到达已有订阅者。这修复了一条状态陈旧路径，尚不能据此断定所有偶发失权的原因。普通对话 fork 即使选择较早的历史截点，也继承完整源 observation 最近记录的权限预设、沙箱模式与审批策略；后来的降权和自定义组合同样被保留。继承的对话前缀与合成结束事件保持不变，只将截点之后最近的权限事实追加为子会话自有的设置事件。旧会话缺失的权限项仍使用既有部署默认值。API fork 子模块与打包后的 SessionStore 实现均会应用补丁。
 
 这些补丁**不绑定 dsh 版本**，也不走 pnpm 的 `patchedDependencies`：每个补丁是 [patches/](<patches/>) 下的一个可执行模块，按一小段上游代码作锚点改写部署产物，两条发布路径都在 deploy 之后跑 `node scripts/apply-core-patches.mjs --dir=build_dir`。这么做的原因很直接——pnpm 补丁必须是严格的逐行 diff，还要写死 `包名@版本范围`，上游只要重排缩进或做一次压缩（0.2.2-rc.2 就把 `client.js` 从 1,884 行压成一行），整个安装就以 `ERR_PNPM_PATCH_FAILED` 失败。现在锚点对不上会直接让打包失败：补丁永不跳过，也就不会发出没打补丁的内核。
 
