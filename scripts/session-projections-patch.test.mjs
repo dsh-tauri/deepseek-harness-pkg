@@ -143,10 +143,11 @@ for (const version of RELEASES) {
       assert.equal(readPermission(face), 'danger-full-access')
       assert.ok(observed.includes('danger-full-access'), 'the existing observer must receive the new baseline')
 
+      const notificationsBeforeDowngrade = observed.length
       control(manager, SESSION_ID, 21, 'permissions', permission('workspace-write'))
       await flushProjectionNotifications()
       assert.equal(readPermission(face), 'workspace-write')
-      assert.ok(observed.includes('workspace-write'), 'the existing observer must receive the sequenced downgrade')
+      assert.ok(observed.slice(notificationsBeforeDowngrade).includes('workspace-write'), 'the existing observer must receive the sequenced downgrade')
     })
 
     test('unretained removal clears the projection store', async t => {
@@ -162,7 +163,7 @@ for (const version of RELEASES) {
       assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID], undefined)
     })
 
-    test('dropping and re-retaining the same id preserves store continuity', async t => {
+    test('dropping an unlisted retained session releases its store', async t => {
       const manager = new PatchedManager({})
       t.after(() => manager.dispose())
       manager.handleSessionAdded(ordinarySummary(SESSION_ID))
@@ -173,16 +174,85 @@ for (const version of RELEASES) {
       control(manager, SESSION_ID, 41, 'title', 'after removal')
       await flushProjectionNotifications()
       assert.equal(firstFace.getSnapshot(), 'after removal')
+      assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID]?.values.title, 'after removal')
 
       await manager.drop(SESSION_ID, first)
+      assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID], undefined)
       manager.handleSessionAdded(ordinarySummary(SESSION_ID))
       const second = manager.get(SESSION_ID)
-      assert.notEqual(second, first, 'same-id re-retention must create a new Session instance')
+      assert.notEqual(second, first)
       const secondFace = second.projections.faceOf('title')
-      assert.equal(secondFace.getSnapshot(), 'after removal', 'the new Session must read the preserved projection store')
-      control(manager, SESSION_ID, 42, 'title', 'after re-retention')
+      assert.equal(secondFace.getSnapshot(), undefined, 'a released store must not seed a new retention')
+      baseline(manager, SESSION_ID, 42, { title: 'fresh retention' })
       await flushProjectionNotifications()
-      assert.equal(secondFace.getSnapshot(), 'after re-retention')
+      assert.equal(secondFace.getSnapshot(), 'fresh retention')
+    })
+
+    test('a listed session keeps its projection store after release', async t => {
+      const manager = new PatchedManager({})
+      t.after(() => manager.dispose())
+      manager.handleSessionAdded(ordinarySummary(SESSION_ID))
+      baseline(manager, SESSION_ID, 43, { permissions: permission('danger-full-access') })
+      const first = manager.get(SESSION_ID)
+      await manager.drop(SESSION_ID, first)
+      assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID]?.values.permissions?.currentValue, 'danger-full-access')
+      const second = manager.get(SESSION_ID)
+      assert.equal(readPermission(second.projections.faceOf('permissions')), 'danger-full-access')
+    })
+
+    test('a removed parent keeps its subagent catalog after release', async t => {
+      const manager = new PatchedManager({})
+      t.after(() => manager.dispose())
+      const childId = `${SESSION_ID}-child`
+      manager.handleSessionAdded(ordinarySummary(SESSION_ID))
+      baseline(manager, SESSION_ID, 44, {
+        subagentCatalog: [{ id: childId, createdAt: 1, mode: 'continuable', label: 'worker' }],
+      })
+      const parent = manager.get(SESSION_ID)
+      manager.handleSessionRemoved(SESSION_ID)
+      await manager.drop(SESSION_ID, parent)
+      assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID]?.values.subagentCatalog?.[0]?.id, childId)
+      assert.equal(manager.subagentAddress(childId)?.parentSessionId, SESSION_ID)
+    })
+
+    test('a catalogued child keeps its projection store after release', async t => {
+      const manager = new PatchedManager({})
+      t.after(() => manager.dispose())
+      const childId = `${SESSION_ID}-child`
+      baseline(manager, SESSION_ID, 45, {
+        subagentCatalog: [{ id: childId, createdAt: 1, mode: 'continuable', label: 'worker' }],
+      })
+      baseline(manager, childId, 46, { permissions: permission('danger-full-access') })
+      manager.resolveTarget(childId)
+      const child = manager.get(childId)
+      manager.handleSessionRemoved(childId)
+      await manager.drop(childId, child)
+      assert.equal(manager.getListSnapshot().projectionsBySession[childId]?.values.permissions?.currentValue, 'danger-full-access')
+      assert.equal(manager.subagentAddress(childId)?.parentSessionId, SESSION_ID)
+    })
+
+    test('late disposal and stale release do not clear a replacement store', async t => {
+      let finishDisposal
+      const barrier = new Promise(resolve => { finishDisposal = resolve })
+      const manager = new PatchedManager({})
+      t.after(async () => { finishDisposal(); await manager.dispose() })
+      manager.handleSessionAdded(ordinarySummary(SESSION_ID))
+      baseline(manager, SESSION_ID, 47, { permissions: permission('workspace-write') })
+      const first = manager.get(SESSION_ID)
+      const originalDispose = first.dispose.bind(first)
+      first.dispose = async () => { await barrier; await originalDispose() }
+      manager.handleSessionRemoved(SESSION_ID)
+      manager.getListSnapshot()
+      const released = manager.drop(SESSION_ID, first)
+      assert.equal(manager.getListSnapshot().projectionsBySession[SESSION_ID], undefined, 'cleanup must happen before asynchronous disposal')
+      manager.handleSessionAdded(ordinarySummary(SESSION_ID))
+      const replacement = manager.get(SESSION_ID)
+      baseline(manager, SESSION_ID, 48, { permissions: permission('danger-full-access') })
+      finishDisposal()
+      await released
+      await manager.drop(SESSION_ID, first)
+      assert.equal(manager.get(SESSION_ID), replacement)
+      assert.equal(readPermission(replacement.projections.faceOf('permissions')), 'danger-full-access')
     })
 
     test('unpatched removal separates the new store from the retained permission observer', async t => {

@@ -16,8 +16,8 @@ const patchKey = patch => `${patch.name}/${patch.file}`
 const forkSample = 'function buildForkSeed(events,boundary){const prefix=events.slice(0,boundary+1);return prefix.concat(openTurnClosers(prefix,{kind:"forked"}));}'
 const SAMPLES = {
   '@deepseek-ai/dsh-api-session-controller/lib/client.js': [
-    'if (!durableSubagent && (catalog === undefined || catalog.length === 0)) this.projectionStores.delete(sessionId);',
-    'if(!durableSubagent&&(catalog===void 0||catalog.length===0))this.projectionStores.delete(sessionId);',
+    'if (!durableSubagent && (catalog === undefined || catalog.length === 0)) this.projectionStores.delete(sessionId);\nthis.addresses.delete(sessionId); this.pruneEngagement(sessionId, this.retainedIds(this.summaries));',
+    'if(!durableSubagent&&(catalog===void 0||catalog.length===0))this.projectionStores.delete(sessionId);this.addresses.delete(sessionId),this.pruneEngagement(sessionId,this.retainedIds(this.summaries));',
   ],
   '@deepseek-ai/dsh-session/lib/types/fork.js': [forkSample.replaceAll(';', ';\n'), forkSample],
   '@deepseek-ai/dsh-session/lib/index.js': [forkSample.replaceAll(';', ';\n'), forkSample],
