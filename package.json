@@ -14,7 +14,9 @@
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.3-alpha.4",
+    "@emnapi/runtime": "1.11.3",
     "@img/sharp-wasm32": "0.35.5",
-    "koffi": "^3.1.4"
+    "koffi": "^3.1.4",
+    "tslib": "2.8.1"
   }
 }
