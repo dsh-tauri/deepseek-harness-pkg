@@ -2,6 +2,9 @@ import pluginManager from '../patches/dsh-client-ui-plugin-manager.mjs'
 import renderer from '../patches/dsh-client-ui-renderer.mjs'
 import sharp from '../patches/sharp.mjs'
 import ripgrep from '../patches/vscode-ripgrep.mjs'
+import sessionController from '../patches/dsh-api-session-controller.mjs'
+import sessionFork from '../patches/dsh-session-fork.mjs'
+import session from '../patches/dsh-session.mjs'
 
 // 核心补丁清单。
 //
@@ -10,7 +13,7 @@ import ripgrep from '../patches/vscode-ripgrep.mjs'
 // 0.2.2-rc.2（client bundle 被压缩成单行）就 ERR_PNPM_PATCH_FAILED，整个安装直接失败。
 // 现在改成「部署产物 + 语义锚点」：任何 dsh 版本都按同一份补丁改写，锚点对不上就
 // 报错（见 scripts/patch-anchors.mjs），不会静默跳过。
-export const PATCHES = [renderer, pluginManager, sharp, ripgrep]
+export const PATCHES = [renderer, pluginManager, sharp, ripgrep, sessionController, sessionFork, session]
 
 // 每个补丁的 markers 是补丁自己写进去的固定文本，用来判断「已经打过」。
 export function isPatched(source, patch) {
