@@ -79,6 +79,16 @@ test('both release paths apply the same version-agnostic patches to the deploy o
 })
 
 test('both release paths ship a sharp wasm copy that matches the installed sharp', () => {
+  // wasm 包的运行时依赖必须显式声明为载荷直接依赖：只靠 sharp 的可选依赖，deploy
+  // 根拿不到它们，wasm 加载失败后会静默回落原生二进制（desktop issue #1689）。
+  const manifest = JSON.parse(read('package.json'))
+  assert.equal(manifest.dependencies['@emnapi/runtime'], '1.11.3')
+  assert.equal(manifest.dependencies['tslib'], '2.8.1')
+  const importer = read('pnpm-lock.yaml')
+  const lockDependencies = importer.slice(0, importer.indexOf('\npackages:'))
+  assert.ok(lockDependencies.includes("'@emnapi/runtime':"), 'pnpm-lock.yaml 的 deploy 根缺少 @emnapi/runtime')
+  assert.ok(lockDependencies.includes('      tslib:'), 'pnpm-lock.yaml 的 deploy 根缺少 tslib')
+
   const npmPath = read('.github/workflows/release.yml')
   // sharp 补丁只在 Electron + Linux 上 require("@img/sharp-wasm32")，而 wasm 包的
   // index.cjs 会校验自身版本；写死 0.35.5 会在上游升级 sharp 时悄悄失效。

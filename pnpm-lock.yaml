@@ -11,12 +11,18 @@ importers:
       '@deepseek-ai/dsh':
         specifier: 0.2.3-alpha.3
         version: 0.2.3-alpha.3(cdd710c053bcd3522f59efb4fc83738c)
+      '@emnapi/runtime':
+        specifier: 1.11.3
+        version: 1.11.3
       '@img/sharp-wasm32':
         specifier: 0.35.5
         version: 0.35.5
       koffi:
         specifier: ^3.1.4
         version: 3.1.4
+      tslib:
+        specifier: 2.8.1
+        version: 2.8.1
 
 packages:
 

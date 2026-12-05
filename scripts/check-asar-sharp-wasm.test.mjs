@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkAsar } from './check-asar-sharp-wasm.mjs'
+import { checkAsar, checkDirectory } from './check-asar-sharp-wasm.mjs'
 
 // \0asm + 版本号 1 + 一段占位代码段字节。只写魔数不写版本号是无效模块。
 const WASM_BYTES = Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]), Buffer.alloc(64)])
@@ -75,7 +75,10 @@ function wasmFiles(sharpSource = patchedSharp) {
     }),
     'node_modules/@img/sharp-wasm32/index.cjs': 'module.exports = require("./lib/sharp-wasm32-0.35.5.node.js")\n',
     'node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm': WASM_BYTES,
-    'node_modules/@emnapi/runtime/package.json': JSON.stringify({ name: '@emnapi/runtime', version: '1.11.3' })
+    'node_modules/@emnapi/runtime/package.json': JSON.stringify({ name: '@emnapi/runtime', version: '1.11.3', main: 'index.js' }),
+    'node_modules/@emnapi/runtime/index.js': 'module.exports = {}\n',
+    'node_modules/tslib/package.json': JSON.stringify({ name: 'tslib', version: '2.8.1', main: 'tslib.js' }),
+    'node_modules/tslib/tslib.js': 'module.exports = {}\n'
   }
 }
 
@@ -84,6 +87,16 @@ function writeArchive(files) {
   const path = join(dir, 'core.asar')
   writeFileSync(path, buildAsar(files))
   return { dir, path }
+}
+
+function writeDirectory(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-dir-check-'))
+  for (const [path, bytes] of Object.entries(files)) {
+    const full = join(dir, ...path.split('/'))
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, bytes)
+  }
+  return dir
 }
 
 test('an asar carrying the wasm fallback passes', () => {
@@ -214,6 +227,61 @@ module.exports = 1
       checkAsar(path).problems.some(problem => problem.includes('没有放在保护原生分派的 if (!sharp) 之外')),
       '短路块被塞进原生分派里必须报出来',
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a wasm payload without tslib is rejected', () => {
+  // @img/sharp-wasm32 -> @emnapi/runtime -> tslib。少最后一个，wasm 加载照样抛错，
+  // 补丁静默回落原生二进制，桌面端再拒绝原生 sharp（desktop issue #1689）。
+  const files = wasmFiles()
+  delete files['node_modules/tslib/package.json']
+  const { dir, path } = writeArchive(files)
+  try {
+    assert.ok(checkAsar(path).problems.some(problem => problem.includes('tslib')), '缺少 tslib 必须报出来')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a runtime dependency whose entry file is missing is rejected', () => {
+  const files = wasmFiles()
+  delete files['node_modules/@emnapi/runtime/index.js']
+  const { dir, path } = writeArchive(files)
+  try {
+    assert.ok(
+      checkAsar(path).problems.some(problem => problem.includes('@emnapi/runtime') && problem.includes('加载入口')),
+      '运行时依赖只有 package.json、没有入口文件必须报出来',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a directory payload carrying the wasm fallback passes', () => {
+  // 目录载荷同样要过同一套断言：桌面端切到目录核心（或用户拿 ZIP 当本地核心）时，
+  // 走的正是这条路径，不能只校验 asar。
+  const dir = writeDirectory(wasmFiles())
+  try {
+    const result = checkDirectory(dir)
+    assert.deepEqual(result.problems, [])
+    assert.equal(result.sharpVersion, '0.35.5')
+    assert.equal(result.wasmVersion, '0.35.5')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a directory payload missing the wasm runtime deps is rejected', () => {
+  const files = wasmFiles()
+  delete files['node_modules/tslib/tslib.js']
+  delete files['node_modules/@emnapi/runtime/package.json']
+  const dir = writeDirectory(files)
+  try {
+    const problems = checkDirectory(dir).problems
+    assert.ok(problems.some(problem => problem.includes('tslib')), '缺少 tslib 必须报出来')
+    assert.ok(problems.some(problem => problem.includes('@emnapi/runtime')), '缺少 @emnapi/runtime 必须报出来')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
