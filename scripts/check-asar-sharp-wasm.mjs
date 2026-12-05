@@ -26,7 +26,7 @@
 //   node scripts/check-asar-sharp-wasm.mjs --dir=<build_dir>
 //     要求目录载荷（ZIP / 本地核心目录）带 wasm 回退。
 //   node scripts/check-asar-sharp-wasm.mjs --asar=<产物.asar> --require-wasm=false
-//     只检查 sharp 补丁标记，不要求 wasm 包（源码发布路径按上游 tag 原样构建）。
+//     只检查 sharp 补丁标记，不要求 wasm 包（仅非 Linux 产物使用；Linux 产物在两条发布路径上都要求 wasm 包）。
 import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs'
 import { join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
