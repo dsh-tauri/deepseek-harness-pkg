@@ -17,7 +17,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.22.0
+      - name: Prepare pinned permission regression fixtures
+        env:
+          DSH_PERMISSION_FIXTURE_ROOT: ${{ runner.temp }}/dsh-permission-fixtures
+        run: node scripts/prepare-session-permission-fixtures.mjs
       - name: Run regression tests
+        env:
+          DSH_PERMISSION_FIXTURE_ROOT: ${{ runner.temp }}/dsh-permission-fixtures
         run: node --test scripts/*.test.mjs
       - name: Check workflow structure and shell syntax
         run: node scripts/check-workflows.mjs

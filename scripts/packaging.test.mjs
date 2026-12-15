@@ -18,8 +18,11 @@ test('core patches are version-agnostic and applied to the deploy output', () =>
   // 补丁文件名、内容里都不许绑版本：任何 dsh 版本都套同一份锚点补丁。
   const patches = readdirSync(new URL('patches/', root)).sort()
   assert.deepEqual(patches, [
+    'dsh-api-session-controller.mjs',
     'dsh-client-ui-plugin-manager.mjs',
     'dsh-client-ui-renderer.mjs',
+    'dsh-session-fork.mjs',
+    'dsh-session.mjs',
     'sharp.mjs',
     'vscode-ripgrep.mjs',
   ])
