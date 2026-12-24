@@ -11,7 +11,8 @@ import { check } from './check-core-patches.mjs'
 const root = fileURLToPath(new URL('../', import.meta.url))
 
 // 每个补丁至少两个样本：未压缩（rc.1 那种带缩进的产物）与压缩后的单行产物
-// （rc.2 起 tsdown 把 client.js 压成一行）。补丁必须在两种布局上都成立。
+// （rc.2 起 tsdown 把 client.js 压成一行）。插件面板补丁还覆盖 0.3.x 内联 filter
+// 与 0.4.0-alpha.1 的 listedInPlugins helper 两种上游形态。
 const SAMPLES = {
   '@deepseek-ai/dsh-client-ui-renderer': [
     [
@@ -25,8 +26,34 @@ const SAMPLES = {
     'function SlotOutlet({slotKey}){return null}exports.SlotRegistry=SlotRegistry;exports.apply=apply;exports.inject=inject;return module.exports}});\n',
   ],
   '@deepseek-ai/dsh-client-ui-plugin-manager': [
-    'const listed = state.packages.filter((pkg) => !HIDDEN_BUNDLES.has(pkg.name) && (pkg.listedByDefault !== false || pkg.enabled));\n',
-    'const listed=state.packages.filter(pkg=>!HIDDEN_BUNDLES.has(pkg.name)&&(pkg.listedByDefault!==false||pkg.enabled));\n',
+    `const HIDDEN_BUNDLES = new Set(["@deepseek-ai/dsh-base"]);
+const state = {
+  packages: [
+    { name: "dsh-tauri-ui", official: true, enabled: true },
+    { name: "dsh-tauri-archive", official: true, enabled: true },
+    { name: "@deepseek-ai/dsh-base", official: true, enabled: true },
+    { name: "normal-plugin", official: true, enabled: true },
+    { name: "unlisted", official: false, enabled: false, listedByDefault: false },
+    { name: "@deepseek-ai/dsh-office-frame-forwarding-bundle", official: true, enabled: true },
+  ],
+};
+module.exports = state.packages
+  .filter((pkg) => !HIDDEN_BUNDLES.has(pkg.name) && (pkg.listedByDefault !== false || pkg.enabled))
+  .map((pkg) => pkg.name);
+`,
+    'const HIDDEN_BUNDLES=new Set(["@deepseek-ai/dsh-base"]);const state={packages:[{name:"dsh-tauri-ui",official:true,enabled:true},{name:"dsh-tauri-archive",official:true,enabled:true},{name:"@deepseek-ai/dsh-base",official:true,enabled:true},{name:"normal-plugin",official:true,enabled:true},{name:"unlisted",official:false,enabled:false,listedByDefault:false},{name:"@deepseek-ai/dsh-office-frame-forwarding-bundle",official:true,enabled:true}]};module.exports=state.packages.filter(pkg=>!HIDDEN_BUNDLES.has(pkg.name)&&(pkg.listedByDefault!==false||pkg.enabled)).map(pkg=>pkg.name);\n',
+    `const HIDDEN_BUNDLES = new Set(["@deepseek-ai/dsh-base"]);
+const DESKTOP_ONLY_BUNDLES = new Set(["@deepseek-ai/dsh-office-frame-forwarding-bundle"]);
+function listedInPlugins(bundle, desktop) {
+  if (HIDDEN_BUNDLES.has(bundle.name) || (!desktop && DESKTOP_ONLY_BUNDLES.has(bundle.name)))
+    return false;
+  if (bundle.listedByDefault === false && !bundle.enabled && !bundle.installed)
+    return false;
+  return bundle.official || bundle.installed || bundle.error !== void 0;
+}
+module.exports = listedInPlugins;
+`,
+    'const HIDDEN_BUNDLES=new Set(["@deepseek-ai/dsh-base"]);const DESKTOP_ONLY_BUNDLES=new Set(["@deepseek-ai/dsh-office-frame-forwarding-bundle"]);function listedInPlugins(bundle,desktop){if(HIDDEN_BUNDLES.has(bundle.name)||!desktop&&DESKTOP_ONLY_BUNDLES.has(bundle.name))return false;if(bundle.listedByDefault===false&&!bundle.enabled&&!bundle.installed)return false;return bundle.official||bundle.installed||bundle.error!==void 0}module.exports=listedInPlugins;\n',
   ],
   sharp: [
     [
@@ -94,6 +121,13 @@ function withTempDir(fn) {
   }
 }
 
+function loadPatchedModule(pristine, patch) {
+  const { source } = applyCorePatch(pristine, patch)
+  const module = { exports: {} }
+  new Function('module', 'exports', source)(module, module.exports)
+  return module.exports
+}
+
 function stage(dir, patch, content) {
   const file = join(dir, 'node_modules', ...patch.name.split('/'), patch.file)
   mkdirSync(dirname(file), { recursive: true })
@@ -102,7 +136,7 @@ function stage(dir, patch, content) {
   return file
 }
 
-test('every patch rewrites both the pretty and the minified upstream layout', () => {
+test('every patch rewrites every supported upstream layout', () => {
   for (const patch of PATCHES) {
     for (const pristine of SAMPLES[patch.name]) {
       assert.equal(isPatched(pristine, patch), false, `${patch.name}: 样本已含标记，标记缺少区分度`)
@@ -132,13 +166,51 @@ test('the renderer patch exports the SlotOutlet that upstream never exported', (
   }
 })
 
-test('the plugin manager patch hides only dsh-tauri bundles in the listed filter', () => {
+test('the plugin manager patch hides only dsh-tauri bundles in legacy and helper listings', () => {
   const patch = PATCHES.find(entry => entry.name === '@deepseek-ai/dsh-client-ui-plugin-manager')
-  const pretty = applyCorePatch(SAMPLES[patch.name][0], patch).source
-  assert.match(pretty, /!HIDDEN_BUNDLES\.has\(pkg\.name\) && !pkg\.name\.startsWith\("dsh-tauri"\) && \(pkg\.listedByDefault/u)
-  assert.equal(pretty.split('startsWith("dsh-tauri")').length - 1, 1)
-  // 过滤只作用于「插件」面板的 listed，不动安装/启用逻辑。
-  assert.equal(pretty.includes('installed ='), false)
+  const samples = SAMPLES[patch.name]
+  const legacyPretty = applyCorePatch(samples[0], patch).source
+  const helperPretty = applyCorePatch(samples[2], patch).source
+  assert.match(legacyPretty, /!HIDDEN_BUNDLES\.has\(pkg\.name\) && !pkg\.name\.startsWith\("dsh-tauri"\) && \(pkg\.listedByDefault/u)
+  assert.match(helperPretty, /if \(HIDDEN_BUNDLES\.has\(bundle\.name\) \|\| bundle\.name\.startsWith\("dsh-tauri"\) \|\| \(!desktop/u)
+
+  for (const source of [legacyPretty, applyCorePatch(samples[1], patch).source, helperPretty, applyCorePatch(samples[3], patch).source]) {
+    assert.equal(source.split('startsWith("dsh-tauri")').length - 1, 1)
+    // 过滤只作用于「插件」面板的 listed，不动安装/启用逻辑。
+    assert.equal(source.includes('installed ='), false)
+  }
+
+  for (const index of [0, 1]) {
+    assert.deepEqual(loadPatchedModule(samples[index], patch), [
+      'normal-plugin',
+      '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+    ])
+  }
+  for (const index of [2, 3]) {
+    const listedInPlugins = loadPatchedModule(samples[index], patch)
+    assert.equal(listedInPlugins({ name: 'dsh-tauri-ui', official: true, enabled: true }, true), false)
+    assert.equal(listedInPlugins({ name: 'dsh-tauri-archive', official: true, installed: true }, true), false)
+    assert.equal(listedInPlugins({ name: 'normal-plugin', official: true }, true), true)
+    assert.equal(listedInPlugins({ name: 'unlisted', official: false, listedByDefault: false }, true), false)
+    assert.equal(listedInPlugins({ name: '@deepseek-ai/dsh-office-frame-forwarding-bundle', official: true }, false), false)
+    assert.equal(listedInPlugins({ name: '@deepseek-ai/dsh-office-frame-forwarding-bundle', official: true }, true), true)
+  }
+})
+
+test('the plugin manager patch fails loudly when listed anchors are missing or ambiguous', () => {
+  const patch = PATCHES.find(entry => entry.name === '@deepseek-ai/dsh-client-ui-plugin-manager')
+  for (const broken of [
+    BROKEN[patch.name],
+    'function listedInPlugins(bundle, desktop) { if (OTHER_BUNDLES.has(bundle.name)) return false; return true; }',
+    'function listedBundles(bundle, desktop) { if (HIDDEN_BUNDLES.has(bundle.name)) return false; return true; }',
+  ]) {
+    assert.throws(() => applyCorePatch(broken, patch), /listed 过滤锚点命中 0 处/u)
+  }
+  const ambiguous = `${SAMPLES[patch.name][0]}\n${SAMPLES[patch.name][2]}`
+  assert.throws(
+    () => applyCorePatch(ambiguous, patch),
+    /listed 过滤锚点命中 2 处（旧形态 1，新 helper 1）/u,
+  )
 })
 
 test('apply writes every patch once and the second run is a no-op', () => {
