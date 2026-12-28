@@ -43,7 +43,8 @@ function wasmFiles(sharpSource = patchedSharp) {
       version: '0.35.5',
       exports: { './sharp.node': './index.cjs', './package': './package.json' }
     }),
-    'node_modules/@img/sharp-wasm32/index.cjs': 'module.exports = require("./lib/sharp-wasm32-0.35.5.node.js")\n',
+    'node_modules/@img/sharp-wasm32/index.cjs': 'module.exports = require("./lib/sharp-wasm32-0.35.5.node")\n',
+    'node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.js': '// sharp-wasm32 glue\nmodule.exports = {}\n',
     'node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm': WASM_BYTES,
     'node_modules/@emnapi/runtime/package.json': JSON.stringify({ name: '@emnapi/runtime', version: '1.11.3', main: 'index.js' }),
     'node_modules/@emnapi/runtime/index.js': 'module.exports = {}\n',
@@ -154,6 +155,23 @@ test('non-Linux payloads only need the sharp patch, not the wasm packages', () =
   withCore({ sharp: nonLinuxSharp }, dir => {
     assert.ok(checkDesktopDirectoryCore(dir, { requireWasm: true }).problems.length > 0)
     assert.deepEqual(checkDesktopDirectoryCore(dir, { requireWasm: false }).problems, [])
+  })
+})
+
+test('a literal null nested manifest is rejected instead of passing with dshVersion null', () => {
+  withCore({ dshManifest: null }, (dir) => {
+    const result = checkDesktopDirectoryCore(dir)
+    assert.equal(result.dshVersion, null)
+    assert.ok(result.problems.some(problem => problem.includes('不是 JSON 对象')), '字面量 null 清单必须报错')
+  })
+})
+
+test('a payload missing the wasm loader glue file names the missing file', () => {
+  const sharp = wasmFiles()
+  delete sharp['node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.js']
+  withCore({ sharp }, (dir) => {
+    const problems = checkDesktopDirectoryCore(dir).problems
+    assert.ok(problems.some(problem => problem.includes('sharp-wasm32-0.35.5.node.js')), `缺少胶水文件必须点名报错: ${problems.join(' | ')}`)
   })
 })
 
