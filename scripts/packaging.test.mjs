@@ -103,6 +103,30 @@ test('both release paths ship a sharp wasm copy that matches the installed sharp
   assert.ok(sourcePath.includes('SHARP_VERSION="$(node -p "require(\'./node_modules/sharp/package.json\').version")"'), 'the closure pin must use the installed sharp version')
 })
 
+test('the deploy patch CLI enforces the desktop directory core delivery contract', () => {
+  // apply-core-patches 的 CLI 在两条发布路径上都在 deploy 之后、打包之前执行；
+  // 把目录核心交付契约挂在这里，不需要额外的发布步骤就能拦住缺 wasm 回退的载荷。
+  const apply = read('scripts/apply-core-patches.mjs')
+  assert.ok(apply.includes("import { checkDesktopDirectoryCore } from './check-desktop-directory-core.mjs'"), 'apply CLI 必须复用桌面目录核心校验器')
+  assert.ok(apply.includes('const contract = checkDesktopDirectoryCore(target, { requireWasm })'), 'deploy 后必须校验目录核心交付契约')
+  assert.ok(apply.includes("const requireWasm = process.platform === 'linux'"), 'Linux 产物必须要求 wasm 回退链，其它平台只要求 sharp 补丁')
+  assert.ok(apply.includes("if (contract.problems.length > 0)"), '契约校验失败必须中止')
+  assert.ok(apply.includes("error.failures = contract.problems"), '契约失败原因必须打印出来')
+  for (const file of ['release.yml', 'release-from-source.yml']) {
+    const source = read(`.github/workflows/${file}`)
+    const applyStep = source.indexOf('apply-core-patches.mjs --dir=')
+    assert.ok(applyStep > 0, `${file}: 发布路径必须调用 apply-core-patches.mjs`)
+    assert.ok(applyStep < source.indexOf('- name: Create archive'), `${file}: 契约校验必须发生在打包之前`)
+  }
+  // 文档写清交付契约：Linux Electron 不能拿上游 npm 包当目录核心，必须用本仓库的目录载荷。
+  for (const doc of ['README.md', 'README.zh.md']) {
+    const source = read(doc)
+    assert.ok(source.includes('check-desktop-directory-core.mjs'), `${doc}: 未说明目录核心校验脚本`)
+    assert.ok(source.includes('deepseek-harness-pkg'), `${doc}: 未说明目录核心交付物`)
+    assert.ok(source.includes('#1845'), `${doc}: 未说明 Linux Electron 目录核心缺 wasm 回退的背景`)
+  }
+})
+
 test('both release paths build native Linux and Windows ARM64 and require twelve assets', () => {
   for (const file of ['release.yml', 'release-from-source.yml']) {
     const source = read(`.github/workflows/${file}`)

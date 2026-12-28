@@ -11,6 +11,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PATCHES, applyCorePatch } from './core-patches.mjs'
+import { checkDesktopDirectoryCore } from './check-desktop-directory-core.mjs'
 
 const label = '[apply-core-patches]'
 const args = process.argv.slice(2)
@@ -70,6 +71,19 @@ if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).hre
     for (const line of applied) console.log(`${label} 已应用 ${line}`)
     for (const line of untouched) console.log(`${label} 已是最新 ${line}`)
     console.log(`${label} ${applied.length} 个补丁写入 ${target}，${untouched.length} 个此前已生效`)
+    // 桌面端托管的目录核心契约（desktop issue #1845）：apply-core-patches 的 CLI 在两条
+    // 发布路径上都会于 deploy 后执行，这里顺手把关最终目录载荷能否直接被桌面端当
+    // 目录核心使用。require-wasm 按构建机平台判断：发布矩阵的每个 runner 都原生构建
+    // 自己的目标平台（ubuntu-* 即 Linux 产物）；Linux 必须带齐 wasm 回退链。
+    const requireWasm = process.platform === 'linux'
+    const contract = checkDesktopDirectoryCore(target, { requireWasm })
+    if (contract.problems.length > 0) {
+      const error = new Error(`${label} 目录载荷不满足桌面目录核心交付契约（desktop #1845）`)
+      error.failures = contract.problems
+      throw error
+    }
+    const wasmNote = requireWasm ? ` + @img/sharp-wasm32 ${contract.wasmVersion} + @emnapi/runtime + tslib` : ''
+    console.log(`${label} 桌面目录核心交付契约通过：dsh ${contract.dshVersion ?? '未知'}、sharp ${contract.sharpVersion}${wasmNote}`)
   } catch (error) {
     console.error(`${label} ${error.message}`)
     for (const line of error.failures ?? []) console.error(`  - ${line}`)
