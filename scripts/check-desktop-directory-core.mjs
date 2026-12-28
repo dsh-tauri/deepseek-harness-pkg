@@ -12,13 +12,15 @@
 //   2. node_modules/@deepseek-ai/dsh/lib/bin.js 存在（桌面端 core_entry_exists 的入口）；
 //   3. 根 package.json 声明了 dependencies["@deepseek-ai/dsh"] 时，版本必须与已装 dsh 一致
 //      （源码路径会重写根清单、不保留该字段，桌面端回退读取嵌套 package.json，故不强制）；
-//   4. 复用 check-asar-sharp-wasm.mjs 的目录检查：sharp 补丁 + wasm 包及运行时依赖链。
+//   4. 复用 check-asar-sharp-wasm.mjs 的目录检查：sharp 补丁 + wasm 包及运行时依赖链；
+//   5. wasm 包的 exports 入口实际 require 的相对文件（例如 lib/sharp-wasm32-<版本>.node.js
+//      胶水文件）必须真实存在，避免入口在、依赖缺失的载荷通过门禁。
 //
 // 用法:
 //   node scripts/check-desktop-directory-core.mjs --dir=build_dir [--require-wasm=true|false]
 //   Linux 产物必须 --require-wasm=true；Windows/macOS 产物为 false（只校验 sharp 补丁）。
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { checkDirectory } from './check-asar-sharp-wasm.mjs'
 
@@ -34,12 +36,83 @@ function readJson(file, problems, what) {
     problems.push(`${what} 不存在`)
     return null
   }
+  let parsed
   try {
-    return JSON.parse(readFileSync(file, 'utf8'))
+    parsed = JSON.parse(readFileSync(file, 'utf8'))
   } catch (error) {
     problems.push(`${what} 不是合法 JSON: ${error.message}`)
     return null
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    problems.push(`${what} 不是 JSON 对象`)
+    return null
+  }
+  return parsed
+}
+
+function insideRoot(root, file) {
+  const rel = relative(root, file)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function resolveRelativeFile(root, fromFile, specifier) {
+  const base = resolve(dirname(fromFile), specifier)
+  const candidates = [base, ...['.js', '.cjs', '.mjs', '.json', '.node'].map(ext => `${base}${ext}`), join(base, 'index.js'), join(base, 'index.cjs')]
+  return candidates.find((candidate) => {
+    if (!insideRoot(root, candidate))
+      return false
+    try {
+      return statSync(candidate).isFile()
+    } catch {
+      return false
+    }
+  }) ?? null
+}
+
+function checkLoaderDependencies(root, loader, problems, seen) {
+  const file = resolve(loader)
+  if (seen.has(file) || !insideRoot(root, file))
+    return
+  seen.add(file)
+  let source
+  try {
+    source = readFileSync(file, 'utf8')
+  } catch {
+    return
+  }
+  for (const match of source.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+    const specifier = match[1]
+    const resolved = resolveRelativeFile(root, file, specifier)
+    if (resolved === null) {
+      const base = resolve(dirname(file), specifier)
+      problems.push(`@img/sharp-wasm32 的加载文件 ${relative(root, file)} 依赖的 ${specifier} 不存在（期望 ${relative(root, base)}.js/.cjs/.mjs/.json/.node 等文件）`)
+      continue
+    }
+    if (/\.(?:js|cjs|mjs)$/i.test(resolved))
+      checkLoaderDependencies(root, resolved, problems, seen)
+  }
+}
+
+function checkWasmLoaderGraph(root, problems) {
+  const packageDir = join(root, 'node_modules', '@img', 'sharp-wasm32')
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
+  } catch {
+    return
+  }
+  const exported = manifest?.exports?.['./sharp.node']
+  const loader = typeof exported === 'string'
+    ? exported
+    : typeof exported?.require === 'string'
+      ? exported.require
+      : typeof exported?.default === 'string' ? exported.default : null
+  if (loader === null)
+    return
+  const loaderPath = resolve(packageDir, loader)
+  if (!insideRoot(packageDir, loaderPath) || !existsSync(loaderPath))
+    return
+  checkLoaderDependencies(packageDir, loaderPath, problems, new Set())
 }
 
 export function checkDesktopDirectoryCore(path, { requireWasm = true } = {}) {
@@ -77,6 +150,8 @@ export function checkDesktopDirectoryCore(path, { requireWasm = true } = {}) {
 
   const sharp = checkDirectory(root, { requireWasm })
   problems.push(...sharp.problems)
+  if (requireWasm)
+    checkWasmLoaderGraph(root, problems)
 
   return { problems, dshVersion, sharpVersion: sharp.sharpVersion, wasmVersion: sharp.wasmVersion }
 }
